@@ -20,6 +20,7 @@ from orchestrator.logging import get_logger
 
 if TYPE_CHECKING:
     from orchestrator.llm.types import ChatMessage, ToolCall
+    from orchestrator.observability.ledger import RunLedger
 
 _logger = get_logger(__name__)
 
@@ -937,6 +938,12 @@ class RunContext:
     # API calls when multiple requests are queued for the same provider.
     priority: int = 5
 
+    # Optional step-level ledger. When set, the executor appends a StepSnapshot
+    # after every LLM turn. Shared across all inner runner.run() calls within a
+    # workflow — workflows pass context unchanged, so the ledger accumulates all
+    # steps automatically. None by default → zero overhead when not needed.
+    ledger: RunLedger | None = None
+
     def to_dict(self) -> dict[str, Any]:
         """Convert to dictionary."""
         return {
@@ -955,6 +962,7 @@ class RunContext:
             "usage": self.usage.to_dict(),
             "data_labels": sorted(self.data_labels),
             "priority": self.priority,
+            "ledger_snapshot_count": len(self.ledger.snapshots) if self.ledger else None,
         }
 
     def branch_copy(self) -> RunContext:
@@ -986,6 +994,9 @@ class RunContext:
             tags=list(self.tags),  # isolate — defensive copy
             data_labels=set(self.data_labels),  # isolate — defensive copy
             usage=TokenUsage(),  # isolate — each branch tracks its own token usage
+            # ledger shared — parallel branches append to the same ledger so the full
+            # execution history is visible in one place (e.g. debate pro + con + judge).
+            ledger=self.ledger,
         )
 
 

@@ -6,6 +6,7 @@ Extracted from AgentRunner to provide clean separation of concerns.
 
 from __future__ import annotations
 
+import time
 from typing import TYPE_CHECKING, Any
 
 from orchestrator.agent.exceptions import MaxTurnsExceededError
@@ -148,6 +149,10 @@ class Executor(IExecutor):
                     "max_turns": context.max_turns,
                 },
             ) as turn_span:
+                # Snapshot messages before any modification for ledger recording.
+                _ledger_input = list(messages)
+                _turn_start = time.monotonic()
+
                 # Filtered tools set by message_builder via apply_tool_attention.
                 tools = (
                     context.metadata.get("_filtered_tools") if context.metadata else None
@@ -520,6 +525,30 @@ class Executor(IExecutor):
                         }
                     )
 
+                    # Record ledger snapshot for this tool-call turn.
+                    if context.ledger is not None:
+                        from orchestrator.observability.ledger import StepSnapshot
+
+                        context.ledger.append(
+                            StepSnapshot(
+                                index=len(context.ledger.snapshots),
+                                agent_name=agent.name,
+                                input_messages=_ledger_input,
+                                output=response.content,
+                                tool_calls=[
+                                    tc.to_dict() if hasattr(tc, "to_dict") else tc
+                                    for tc in (response.tool_calls or [])
+                                ],
+                                prompt_tokens=response.usage.prompt_tokens if response.usage else 0,
+                                completion_tokens=response.usage.completion_tokens
+                                if response.usage
+                                else 0,
+                                model=response.model,
+                                latency_ms=(time.monotonic() - _turn_start) * 1000,
+                                trace_id=context.trace_id,
+                            )
+                        )
+
                     # Continue to next turn
                     continue
 
@@ -665,6 +694,30 @@ class Executor(IExecutor):
                                 else None,
                             },
                         )
+
+                # Record ledger snapshot for this final turn.
+                if context.ledger is not None:
+                    from orchestrator.observability.ledger import StepSnapshot
+
+                    context.ledger.append(
+                        StepSnapshot(
+                            index=len(context.ledger.snapshots),
+                            agent_name=agent.name,
+                            input_messages=_ledger_input,
+                            output=response.content,
+                            tool_calls=[
+                                tc.to_dict() if hasattr(tc, "to_dict") else tc
+                                for tc in (response.tool_calls or [])
+                            ],
+                            prompt_tokens=response.usage.prompt_tokens if response.usage else 0,
+                            completion_tokens=response.usage.completion_tokens
+                            if response.usage
+                            else 0,
+                            model=response.model,
+                            latency_ms=(time.monotonic() - _turn_start) * 1000,
+                            trace_id=context.trace_id,
+                        )
+                    )
 
                 # No tool calls, we're done
                 agent_response = AgentResponse(
